@@ -1,5 +1,8 @@
 <template>
   <cb-inner-page :background="true" title="系统配置">
+    <div v-if="canManageDemoData" class="demo-config-entry">
+      <cb-button hollow link-name="demo-data-config">造数配置</cb-button>
+    </div>
     <base-config />
 <!--    <cb-tabs type="border-card" v-model="activeName" @tab-click="handleClick">-->
 <!--      <cb-tab-pane-->
@@ -49,6 +52,10 @@ export default {
     };
   },
   computed: {
+    canManageDemoData() {
+      const user = this.$store.state.user || {};
+      return !!(Number(user.is_admin) || Number(user.is_super_user));
+    },
     isSuperUser() {
       return _.get(this.$store, 'state.user.is_super_user', 0);
     },
@@ -75,3 +82,10 @@ export default {
   },
 };
 </script>
+<style scoped>
+.demo-config-entry {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 16px;
+}
+</style>

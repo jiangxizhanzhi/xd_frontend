@@ -30,6 +30,19 @@ export default [
         },
       },
       {
+        name: 'demo-data-config',
+        path: '/admin/system-management/demo-data-config',
+        title: '造数配置',
+        component:
+          './pages/cms/system-management/demo-data-config/index.vue',
+        meta: {
+          module: 'system-config',
+          breadcrumb: {
+            parentName: 'system-config',
+          },
+        },
+      },
+      {
         name: 'audit-log',
         path: '/admin/system-management/audit-log',
         title: 'routes.audit-log',
