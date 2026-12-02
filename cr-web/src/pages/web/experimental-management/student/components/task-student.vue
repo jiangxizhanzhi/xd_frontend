@@ -113,6 +113,7 @@ export default {
     return {
       titleName: '',
       cookie: '',
+      missionSocket: null,
       // resource_id: this.resource_id,
       taskList: [],
       showAnswerDialog: false,
@@ -126,6 +127,11 @@ export default {
   mounted() {
     this.cookie = utils.getCookie('cr_jwttoken');
     this.studentReportWs();
+  },
+  beforeDestroy() {
+    if (this.missionSocket) {
+      this.missionSocket.close();
+    }
   },
   methods: {
     getUserInfo() {
@@ -226,7 +232,7 @@ export default {
       }
     },
     studentReportWs() {
-      wsutil.bind(
+      this.missionSocket = wsutil.bind(
         `/ojj/ws/cr/ce_base/mission?business_id=${this.resource_id}&token=${this.cookie}`,
         (data) => {
           if (data.code === 0 || data.code === 2) {
@@ -240,12 +246,13 @@ export default {
             // console.log(data.code, '团队学员成功');
             this.$emit('timeLineFresh', true);
           }
-          // 更新倒计时
-          if (data.code === 3 && data.runningStatus === 2) {
-            this.initData();
+          // 开始、结束均同步到学员详情，由父组件刷新训练状态、任务和倒计时。
+          if (data.code === 3) {
+            this.$emit('training-status-change', data.runningStatus ?? data.running_status);
           }
         },
       );
+      this.missionSocket.onopen = () => this.$emit('refresh-training-status');
     },
   },
 };

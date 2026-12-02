@@ -315,6 +315,7 @@ export default {
       loading: true,
       templateLoading: true,
       trainList: [],
+      trainListRequestId: 0,
       templateList: [],
       // 我的训练分页
       pagination: {
@@ -339,6 +340,11 @@ export default {
   },
   computed: {},
   watch: {
+    activeName(value) {
+      if (value === 'myTrain') {
+        this.getTrainList();
+      }
+    },
     templateId: {
       handler(nv) {
         if (nv) {
@@ -362,9 +368,30 @@ export default {
     this.getTrainList();
     this.getTemplateList();
   },
-  mounted() { },
-  beforeDestroy() { },
+  mounted() {
+    window.addEventListener('pageshow', this.restoreTrainList);
+    window.addEventListener('focus', this.refreshTrainList);
+    document.addEventListener('visibilitychange', this.refreshTrainList);
+  },
+  activated() {
+    this.refreshTrainList();
+  },
+  beforeDestroy() {
+    window.removeEventListener('pageshow', this.restoreTrainList);
+    window.removeEventListener('focus', this.refreshTrainList);
+    document.removeEventListener('visibilitychange', this.refreshTrainList);
+  },
   methods: {
+    restoreTrainList(event) {
+      if (event.persisted) {
+        this.refreshTrainList();
+      }
+    },
+    refreshTrainList() {
+      if (this.activeName === 'myTrain' && document.visibilityState !== 'hidden') {
+        return this.getTrainList();
+      }
+    },
     // 我的训练跳转详情页面
     goSceneTopology(roleType, id) {
       localStorage.setItem('role_group', roleType);
@@ -424,12 +451,18 @@ export default {
     },
     // 获取我的训练列表
     getTrainList() {
-      const searchParams = this.searchCondition;
-      searchParams.page = this.pagination.current_page;
-      searchParams.per_page = this.pagination.per_page;
-      searchParams.xd_type = EXPERIMENTAL_SUBJECT_MANAGEMENT_TYPE[this.$route.name]
+      const requestId = ++this.trainListRequestId;
+      const searchParams = {
+        ...this.searchCondition,
+        page: this.pagination.current_page,
+        per_page: this.pagination.per_page,
+        xd_type: EXPERIMENTAL_SUBJECT_MANAGEMENT_TYPE[this.$route.name],
+      };
       this.loading = true;
-      getTrainListApi(searchParams).then((res) => {
+      return getTrainListApi(searchParams).then((res) => {
+        if (requestId !== this.trainListRequestId) {
+          return;
+        }
         const data = _.get(res, 'data.data', []);
         data.list.forEach((item) => {
           const role_user = [];
@@ -447,7 +480,12 @@ export default {
         });
         this.trainList = data.list;
         this.pagination.total = data.total;
-        this.loading = false;
+      }).catch(() => {
+        // 保留上一次成功的列表，允许下一次刷新重试。
+      }).finally(() => {
+        if (requestId === this.trainListRequestId) {
+          this.loading = false;
+        }
       });
     },
     // 获取训练模板列表

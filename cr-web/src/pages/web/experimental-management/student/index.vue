@@ -156,6 +156,7 @@
           />
           <!-- :task-lists="taskLists" -->
           <task-student
+            ref="taskStudent"
             @getTaskList="getTaskList"
             :train-description="trainDescription"
             @refreshData="refreshData"
@@ -164,6 +165,8 @@
             :resource_id="resource_id"
             :refreshList="refreshList"
             @timeLineFresh="timeLineFresh"
+            @training-status-change="applyTrainingStatus"
+            @refresh-training-status="getTrainStatus"
           />
         </div>
       </div>
@@ -207,11 +210,13 @@ import {
   nodeBuildApi,
   getConnectionApi,
   studentTimeDataApi,
+  getSceneStatusApi,
 } from '@/api/web/team-training';
 import { getUserInfo, getSysSettings } from '@cyber/helper';
 import { getValueName } from '@/assets/js/tools.js';
 import { getCurrentModuleByRouterName } from '../../../../utils';
 import { EXPERIMENTAL_SUBJECT_MANAGEMENT_NAME } from "../constants";
+import { mergeTrainingStatus } from '../training-status';
 
 export default {
   mixins: [mixins],
@@ -231,7 +236,6 @@ export default {
   data() {
     return {
       EXPERIMENTAL_SUBJECT_MANAGEMENT_NAME,
-      isEnd: false,
       refreshList: false,
       start: false,
       runningStatus: undefined, //
@@ -273,7 +277,6 @@ export default {
       btnGroupConfig: [], // 按钮组配置项
 
       sceneLoading: false, // 场景loading
-      isStart: false,
       crEventData: {},
       taskTrain: this.$t('m.groupTraining'),
       showInfo: true,
@@ -319,6 +322,12 @@ export default {
     },
   },
   computed: {
+    isStart() {
+      return this.runningStatus === 0;
+    },
+    isEnd() {
+      return this.runningStatus === 2;
+    },
     roleGroup() {
       return _.get(this.crEventData, 'training_role_data.role_group');
     },
@@ -339,18 +348,24 @@ export default {
     this.cookie = utils.getCookie('cr_jwttoken');
     this.getStudentInfo();
     this.getTaskDetail();
+    window.addEventListener('focus', this.getTrainStatus);
     // this.studentReportWs();
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
     this.pollTimer = setInterval(() => {
+      // WebSocket 断线时仍能通过状态接口同步教员的开始/结束操作。
+      if (this.runningStatus !== 2 && document.visibilityState !== 'hidden') {
+        this.getTrainStatus();
+      }
       if (!this.showMaskBtn) {
         this.handleGetSceneData();
       }
     }, 1000 * 10)
   },
   beforeDestroy() {
+    window.removeEventListener('focus', this.getTrainStatus);
     if (this.timer) {
       clearInterval(this.timer);
     }
@@ -361,6 +376,27 @@ export default {
     }
   },
   methods: {
+    getTrainStatus() {
+      return getSceneStatusApi({ resource_id: this.resource_id })
+        .then((res) => this.applyTrainingStatus(res.data.data.training_status))
+        .catch(() => {});
+    },
+    applyTrainingStatus(status) {
+      const previous = this.runningStatus;
+      const next = mergeTrainingStatus(previous, status);
+      if (![0, 1, 2].includes(next)) {
+        return;
+      }
+      this.runningStatus = next;
+      this.$set(this.crEventData, 'training_status', next);
+      this.$set(this.trainDescription, 'training_status', next);
+      if (previous !== next) {
+        this.getTimeShaft();
+        if (this.$refs.taskStudent) {
+          this.$refs.taskStudent.initData();
+        }
+      }
+    },
     // ws推送任务矩阵改变,底部时间轴也改变
     timeLineFresh(val) {
       this.getTimeShaft();
@@ -539,12 +575,7 @@ export default {
       }).then(async (res) => {
         this.crEventData = res.data.data;
         this.nodeNum = this.crEventData.nodes_count; // 获取训练说明的节点数量
-        this.runningStatus = res.data.data.training_status; //获取当前训练任务状态
         this.training_role_data = this.crEventData.training_role_data;
-        // 训练结束,已结束标记出现
-        if (this.runningStatus === 2) {
-          this.isEnd = true;
-        }
         this.scene_name = res.data.data.name;
         this.trainDescription = JSON.parse(JSON.stringify(res.data.data));
 
@@ -557,14 +588,7 @@ export default {
           res.data.data.difficult,
         );
         this.trainDescription.duration_time = res.data.data.duration_time;
-        if (
-          res.data.data.training_status ===
-          this.$CONSTANT.Training.TrainingStatus.NoBegin.value
-        ) {
-          this.isStart = true;
-        } else {
-          this.isStart = false;
-        }
+        this.applyTrainingStatus(res.data.data.training_status);
 
         this.handleGetSceneData();
         this.bindSceneWs();

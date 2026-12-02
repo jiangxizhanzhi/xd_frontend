@@ -76,13 +76,13 @@ const getSceneStatusApi = (data) => {
 };
 // 团队教员结束训练
 const endTrainingApi = (data) => {
-  return request.post('/cr/team_train/room/start_end_team', data, {
+  return request.post('/cr/team_train/room/start_end_team', { ...data, training_status: 2 }, {
     baseURL: '/api/ojj',
   });
 };
 // 团队教员开始训练
 const startTrainingApi = (data) => {
-  return request.post('/cr/team_train/room/start_end_team', data, {
+  return request.post('/cr/team_train/room/start_end_team', { ...data, training_status: 1 }, {
     baseURL: '/api/ojj',
   });
 };

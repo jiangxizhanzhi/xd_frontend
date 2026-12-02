@@ -65,6 +65,8 @@
               v-if="isStart"
               icon="icon-huifu"
               hollow
+              :loading="statusChanging"
+              :disabled="statusChanging"
               @click="operationScene"
             >
               {{ $t('m.startUp') }}
@@ -73,12 +75,14 @@
               v-if="!isStart && sceneStatus"
               icon="icon-tingzhi"
               hollow
+              :loading="statusChanging"
+              :disabled="statusChanging"
               @click="operationScene"
             >
               {{ $t('m.end') }}
             </cb-button>
             <cb-button
-              v-if="!isStart && !sceneStatus"
+              v-if="trainingStatus === 2"
               icon="icon-yitingzhi"
               disabled
               hollow
@@ -230,6 +234,8 @@ import { getLanguage } from '@cyber/helper';
 import { setBreadcrumbTitle } from '@cyber/ui';
 import { SceneEditor } from '@cyber/scene';
 import { handleWsData, getSceneStatus } from '@/utils/scene-websocket.js';
+import { startTrainingApi, endTrainingApi } from '@/api/web/team-training';
+import { mergeTrainingStatus } from '../training-status';
 
 export default {
   name: 'TeacherHome',
@@ -288,8 +294,9 @@ export default {
       tabActive: '拓扑监控',
       editDialog: false,
       createFormVal: {},
-      isStart: false,
-      sceneStatus: true,
+      trainingStatus: null,
+      statusChanging: false,
+      missionSocket: null,
       sceneConfigData: null,
 
       showInfo: true,
@@ -305,7 +312,14 @@ export default {
       wsData: {},
     };
   },
-  computed: {},
+  computed: {
+    isStart() {
+      return this.trainingStatus === 0;
+    },
+    sceneStatus() {
+      return this.trainingStatus === 1;
+    },
+  },
   created() {
     this.resource_id = this.$route.params && this.$route.params.resource_id;
     // this.getTeacherDetail();
@@ -319,6 +333,22 @@ export default {
     this.getTrainManual(this.$route.params && this.$route.params.resource_id);
     // 获取token
     this.cookie = utils.getCookie('cr_jwttoken');
+    this.missionSocket = wsutil.bind(
+      `/ojj/ws/cr/ce_base/mission?business_id=${this.resource_id}&token=${this.cookie}`,
+      (data) => {
+        if (data.code === 3) {
+          this.applyTrainingStatus(data.runningStatus ?? data.running_status);
+        }
+      },
+    );
+    this.missionSocket.onopen = () => this.getSceneStatus();
+    window.addEventListener('focus', this.getSceneStatus);
+  },
+  beforeDestroy() {
+    window.removeEventListener('focus', this.getSceneStatus);
+    if (this.missionSocket) {
+      this.missionSocket.close();
+    }
   },
   watch: {
     sceneData(nv) {},
@@ -541,6 +571,7 @@ export default {
         .then((res) => {
           (this.screenName = res.data.data.name),
             (this.crEventData = res.data.data);
+          this.applyTrainingStatus(res.data.data.training_status);
 
           this.breadcrumbName = res.data.data.name;
           setBreadcrumbTitle(this.breadcrumbName);
@@ -554,7 +585,7 @@ export default {
 
     // [前台]教员-获取靶场状态
     getSceneStatus() {
-      this.$request
+      return this.$request
         .get(
           '/cr/team_train/room/start_end_team',
           {
@@ -565,27 +596,23 @@ export default {
           },
         )
         .then((res) => {
-          // 场景状态 0未开始 1已开始 2已结束
-          if (
-            res.data.data.training_status ===
-            this.$CONSTANT.Training.TrainingStatus.NoBegin.value
-          ) {
-            this.isStart = true;
-          } else if (
-            res.data.data.training_status ===
-            this.$CONSTANT.Training.TrainingStatus.Already.value
-          ) {
-            this.isStart = false;
-            this.sceneStatus = true;
-          } else if (
-            res.data.data.training_status ===
-            this.$CONSTANT.Training.TrainingStatus.HasEnded.value
-          ) {
-            this.isStart = false;
-            this.sceneStatus = false;
-          }
+          this.applyTrainingStatus(res.data.data.training_status);
         })
         .catch((_) => {});
+    },
+    applyTrainingStatus(status) {
+      const previous = this.trainingStatus;
+      const next = mergeTrainingStatus(previous, status);
+      if (next === null) {
+        return;
+      }
+      this.trainingStatus = next;
+      if (this.crEventData) {
+        this.$set(this.crEventData, 'training_status', next);
+      }
+      if (previous !== null && previous !== next) {
+        this.getTimeLineInfo(this.resource_id);
+      }
     },
 
     // 教员编辑综合演训
@@ -657,36 +684,25 @@ export default {
     },
 
     // [前台]教员-开始结束场景
-    operationScene() {
-      this.$request
-        .post(
-          '/cr/team_train/room/start_end_team',
-          {
-            resource_id: this.resource_id,
-          },
-          {
-            baseURL: '/api/ojj',
-          },
-        )
-        .then((res) => {
-          // 场景状态 0未开始 1已开始 2已结束
-          if (
-            res.data.data.training_status ===
-            this.$CONSTANT.Training.TrainingStatus.Already.value
-          ) {
-            this.isStart = false;
-            this.sceneStatus = true;
-            this.$message.success(this.$t('m.StartTrainingSuccessTips'));
-          } else if (
-            res.data.data.training_status ===
-            this.$CONSTANT.Training.TrainingStatus.HasEnded.value
-          ) {
-            this.isStart = false;
-            this.sceneStatus = false;
-            this.$message.success(this.$t('m.TrainingIsOverTips'));
-          }
-        })
-        .catch((error) => {});
+    async operationScene() {
+      if (this.statusChanging || ![0, 1].includes(this.trainingStatus)) {
+        return;
+      }
+      const starting = this.trainingStatus === 0;
+      this.statusChanging = true;
+      try {
+        const api = starting ? startTrainingApi : endTrainingApi;
+        const res = await api({ resource_id: this.resource_id });
+        const status = res.data.data.training_status;
+        this.applyTrainingStatus(status);
+        if (mergeTrainingStatus(null, status) === (starting ? 1 : 2)) {
+          this.$message.success(this.$t(starting ? 'm.StartTrainingSuccessTips' : 'm.TrainingIsOverTips'));
+        }
+      } catch (_) {
+        await this.getSceneStatus();
+      } finally {
+        this.statusChanging = false;
+      }
     },
 
     // 教员删除该综合演训

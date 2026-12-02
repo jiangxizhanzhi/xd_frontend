@@ -30,6 +30,8 @@
           icon="icon-huifu"
           hollow
           v-if="isStart"
+          :loading="statusChanging"
+          :disabled="statusChanging"
           @click="startTraining"
         >{{ $t('rbt.startTrain') }}</cb-button>
         <!-- 结束训练 -->
@@ -37,6 +39,8 @@
           icon="icon-jieshu"
           hollow
           v-if="!isStart && sceneStatus"
+          :loading="statusChanging"
+          :disabled="statusChanging"
           @click="endTraining"
         >{{ $t('rbt.endTrain') }}</cb-button>
         <!-- 已结束 -->
@@ -209,6 +213,7 @@ import wsutil from '@/utils/websocket';
 import utils from '@/utils/utils';
 import { getCurrentModuleByRouterName } from '../../../../utils';
 import { DETAIL_TITLE_TEACHER_NAME } from '../constants'
+import { mergeTrainingStatus } from '../training-status';
 export default {
   name: 'teachDetail',
   components: {
@@ -230,10 +235,11 @@ export default {
   data() {
     return {
       timeLineUpData: 0,
-      isEnd: false, //已结束展示结束标记
       cookie: '',
       markStatus: false,
-      training_status: '',
+      training_status: null,
+      statusChanging: false,
+      missionSocket: null,
       isCheck: '',
       isCheckValue: '',
       isChecks: '',
@@ -243,8 +249,6 @@ export default {
       crEventData: {},
       // dialogEditVisible: false,
       tabActive: this.$t('rbt.pilotControl'),
-      isStart: false,
-      sceneStatus: true,
       collectId: '', //传给探针采集的场景id
       replaySceneId: '', //复盘专用sceneId
       entranceInfo: {}, // 实景拓扑信息
@@ -255,6 +259,15 @@ export default {
     };
   },
   computed: {
+    isStart() {
+      return this.training_status === 0;
+    },
+    sceneStatus() {
+      return this.training_status === 1;
+    },
+    isEnd() {
+      return this.training_status === 2;
+    },
     showEdit() {
       const runningStatus = _.get(this, 'crEventData.data.training_status');
       if (runningStatus === 4) {
@@ -316,6 +329,7 @@ export default {
     if (this.resource_id) {
       getEditBackApi({ resource_id: this.resource_id }).then(async (res) => {
         this.crEventData = res.data;
+        this.applyTrainingStatus(res.data.data.training_status);
         this.breadcrumbName = res.data.data.name;
         this.screenName = res.data.data.name;
         setBreadcrumbTitle(this.breadcrumbName);
@@ -335,16 +349,20 @@ export default {
     this.getMark();
   },
   beforeDestroy() {
-    // this.$refs.charTool.setConfig(false);
+    window.removeEventListener('focus', this.getTrainStatus);
+    if (this.missionSocket) {
+      this.missionSocket.close();
+    }
   },
   mounted() {
     this.cookie = utils.getCookie('cr_jwttoken');
     this.marketReportWs();
+    window.addEventListener('focus', this.getTrainStatus);
   },
 
   methods: {
     marketReportWs() {
-      wsutil.bind(
+      this.missionSocket = wsutil.bind(
         `/ojj/ws/cr/ce_base/mission?business_id=${this.resource_id}&token=${this.cookie}`,
         (data) => {
           if (data.code === 8) {
@@ -359,8 +377,12 @@ export default {
             // console.log(data.code, '团队教员成功');
             this.timeLineUpData = new Date().getTime();
           }
+          if (data.code === 3) {
+            this.applyTrainingStatus(data.runningStatus ?? data.running_status);
+          }
         },
       );
+      this.missionSocket.onopen = () => this.getTrainStatus();
     },
     // 点击任务裁决红点取消
     getCancelMark() {
@@ -406,54 +428,59 @@ export default {
     },
     // 团队教员获取训练状态
     getTrainStatus() {
-      getSceneStatusApi({ resource_id: this.resource_id })
+      return getSceneStatusApi({ resource_id: this.resource_id })
         .then((res) => {
-          this.training_status = res.data.data.training_status;
-          // 场景状态 0未开始 1已开始 2已结束
-          if (res.data.data.training_status === 0) {
-            this.isStart = true;
-          } else if (res.data.data.training_status === 1) {
-            this.isStart = false;
-            this.sceneStatus = true;
-          } else if (res.data.data.training_status === 2) {
-            this.isStart = false;
-            this.sceneStatus = false;
-            this.isEnd = true;
-          }
+          this.applyTrainingStatus(res.data.data.training_status);
         })
         .catch(() => { });
     },
+    applyTrainingStatus(status) {
+      const previous = this.training_status;
+      const next = mergeTrainingStatus(previous, status);
+      if (next === null) {
+        return;
+      }
+      this.training_status = next;
+      if (this.crEventData.data) {
+        this.$set(this.crEventData.data, 'training_status', next);
+      }
+      if (previous !== null && previous !== next) {
+        this.timeLineUpData = Date.now();
+      }
+    },
     //团队教员结束训练
     endTraining() {
-      this.$confirm(this.$t('rbt.confirmEndTrain') + '？').then(() => {
-        endTrainingApi({
-          resource_id: this.resource_id,
-        })
-          .then((res) => {
-            if (res.data.data.training_status === 2) {
-              this.isStart = false;
-              this.sceneStatus = false;
-              this.$message.success(this.$t('m.TrainingIsOverTips'));
-            }
-          })
-          .catch((error) => { });
-      });
+      return this.changeTrainingStatus(2);
     },
     // 团队教员开始训练
     startTraining() {
-      this.$confirm(this.$t('rbt.confirmStartTrain') + '？').then(() => {
-        startTrainingApi({
-          resource_id: this.resource_id,
-        })
-          .then((res) => {
-            if (res.data.data.training_status === 1) {
-              this.isStart = false;
-              this.sceneStatus = true;
-              this.$message.success(this.$t('m.StartTrainingSuccessTips'));
-            }
-          })
-          .catch((error) => { });
-      });
+      return this.changeTrainingStatus(1);
+    },
+    async changeTrainingStatus(targetStatus) {
+      if (this.statusChanging || this.training_status !== targetStatus - 1) {
+        return;
+      }
+      this.statusChanging = true;
+      const starting = targetStatus === 1;
+      try {
+        try {
+          await this.$confirm(this.$t(starting ? 'rbt.confirmStartTrain' : 'rbt.confirmEndTrain') + '？');
+        } catch (_) {
+          return;
+        }
+        const api = starting ? startTrainingApi : endTrainingApi;
+        const res = await api({ resource_id: this.resource_id });
+        const status = res.data.data.training_status;
+        this.applyTrainingStatus(status);
+        if (mergeTrainingStatus(null, status) === targetStatus) {
+          this.$message.success(this.$t(starting ? 'm.StartTrainingSuccessTips' : 'm.TrainingIsOverTips'));
+        }
+      } catch (_) {
+        // 请求可能已提交但响应丢失，重新读取真实状态，不盲目重复切换。
+        await this.getTrainStatus();
+      } finally {
+        this.statusChanging = false;
+      }
     },
 
     getChildComVal(val) {
