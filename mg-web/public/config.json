@@ -1,4 +1,5 @@
 {
     "loginPageBackgroundDisplayType": "video",
-    "language": ""
+    "language": "",
+    "showDemoDataConfigEntry": false
 }

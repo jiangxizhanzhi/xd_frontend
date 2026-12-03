@@ -2,6 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
+const lodash = require('lodash');
 
 // Keep the project's package.json unchanged while loading its ESM source in Node.
 const source = fs.readFileSync(
@@ -13,6 +15,62 @@ const source = fs.readFileSync(
 const rules = import(
   `data:text/javascript;base64,${source.toString('base64')}`
 );
+
+test('system-config entry is hidden by default, even for administrators', () => {
+  const component = fs.readFileSync(
+    path.join(__dirname, '../src/pages/cms/system-management/system-config/index.vue'),
+    'utf8',
+  );
+  const script = component
+    .match(/<script>([\s\S]*?)<\/script>/)[1]
+    .replace(/^import .*;\s*$/gm, '')
+    .replace('export default', 'module.exports =');
+  const sandbox = {
+    module: { exports: {} },
+    BaseConfig: {},
+    AdvanceConfig: {},
+    AuthInfo: {},
+    ConfigurationIp: {},
+    _: lodash,
+  };
+  vm.runInNewContext(script, sandbox);
+  const visible = sandbox.module.exports.computed.showDemoDataConfigEntry;
+  const configuredDefault = JSON.parse(fs.readFileSync(
+    path.join(__dirname, '../public/config.json'),
+    'utf8',
+  ));
+  function show(user, configData) {
+    return visible.call({ $store: { state: { user, config: { configData } } } });
+  }
+  assert.equal(configuredDefault.showDemoDataConfigEntry, false);
+  assert.equal(show({ is_admin: 1 }, configuredDefault), false);
+  assert.equal(show({ is_super_user: 1 }, {}), false);
+  assert.equal(show({ is_admin: 1 }, { showDemoDataConfigEntry: true }), true);
+  assert.equal(show({ is_super_user: 1 }, { showDemoDataConfigEntry: true }), true);
+  assert.equal(show({}, { showDemoDataConfigEntry: true }), false);
+  assert.equal(show({ is_admin: 1 }, { showDemoDataConfigEntry: 'true' }), false);
+  assert.match(component, /v-if="showDemoDataConfigEntry"/);
+});
+
+test('demo-data page keeps its direct URL and system-config permission, without a menu entry', () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, '../config/routes/cms/system.ts'),
+    'utf8',
+  );
+  const routeSource = source
+    .replace(/^import .*;\s*$/gm, '')
+    .replace('export default', 'module.exports =');
+  const sandbox = { module: { exports: {} }, notice: [] };
+  vm.runInNewContext(routeSource, sandbox);
+  const route = sandbox.module.exports[0].children.find(
+    (item) => item.name === 'demo-data-config',
+  );
+  assert.equal(route.path, '/admin/system-management/demo-data-config');
+  assert.equal(route.meta.module, 'system-config');
+  assert.equal(route.meta.breadcrumb.parentName, 'system-config');
+  assert.equal(route.meta.hideInMenu, true);
+  assert.notEqual(route.meta.auth, false);
+});
 
 test('new configurations use the requested weekdays and both daily windows', async () => {
   const { newDemoConfig, EXPERIMENT_TYPES } = await rules;

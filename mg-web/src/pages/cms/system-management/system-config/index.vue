@@ -1,6 +1,6 @@
 <template>
   <cb-inner-page :background="true" title="系统配置">
-    <div v-if="canManageDemoData" class="demo-config-entry">
+    <div v-if="showDemoDataConfigEntry" class="demo-config-entry">
       <cb-button hollow link-name="demo-data-config">造数配置</cb-button>
     </div>
     <base-config />
@@ -52,9 +52,17 @@ export default {
     };
   },
   computed: {
-    canManageDemoData() {
+    showDemoDataConfigEntry() {
       const user = this.$store.state.user || {};
-      return !!(Number(user.is_admin) || Number(user.is_super_user));
+      const configured = _.get(
+        this.$store,
+        'state.config.configData.showDemoDataConfigEntry',
+        false,
+      );
+      return (
+        configured === true &&
+        !!(Number(user.is_admin) || Number(user.is_super_user))
+      );
     },
     isSuperUser() {
       return _.get(this.$store, 'state.user.is_super_user', 0);

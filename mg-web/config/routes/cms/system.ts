@@ -37,6 +37,7 @@ export default [
           './pages/cms/system-management/demo-data-config/index.vue',
         meta: {
           module: 'system-config',
+          hideInMenu: true,
           breadcrumb: {
             parentName: 'system-config',
           },
